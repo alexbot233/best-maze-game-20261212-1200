@@ -1,4 +1,5 @@
 // Seeded RNG utilities. mulberry32 gives deterministic floats in [0,1).
+// Deterministic randomness keeps ?seed= runs reproducible for screenshots and tuning.
 export function createRandom(seed) {
   let t = seed >>> 0;
   return function random() {

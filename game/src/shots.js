@@ -13,13 +13,14 @@ function keyState(game) {
   return `${game.player.x},${game.player.y}`;
 }
 
-// BFS pathfinding on current live maze state, accounting for gates (can open if have key or key exists reachable).
+// BFS pathfinding on current live maze state, accounting for gates and keys on the ground.
+// State tracks position, keys held, which gates opened, and which key-cells have been picked.
 function bfsRoute(game, tx, ty) {
   const maze = game.maze;
-  const start = { x: game.player.x, y: game.player.y, keys: game.keys, gates: gateMask(maze) };
+  const start = { x: game.player.x, y: game.player.y, keys: game.keys, gates: gateMask(maze), picked: pickedMask(maze) };
   const q = [start];
   const prev = new Map();
-  const k = (s) => `${s.x},${s.y}|${s.keys}|${s.gates}`;
+  const k = (s) => `${s.x},${s.y}|${s.keys}|${s.gates}|${s.picked}`;
   prev.set(k(start), null);
   const dirs = [{name:'N',dx:0,dy:-1},{name:'E',dx:1,dy:0},{name:'S',dx:0,dy:1},{name:'W',dx:-1,dy:0}];
   for (let head = 0; head < q.length; head += 1) {
@@ -34,27 +35,31 @@ function bfsRoute(game, tx, ty) {
       const ncell = cellAt(maze, nx, ny);
       let nkeys = cur.keys;
       let ngates = cur.gates;
+      let npicked = cur.picked;
       const gi = gateIndex(maze, nx, ny);
       if (ncell.gate && !isGateOpenMask(ngates, gi)) {
         if (nkeys <= 0) continue;
         nkeys -= 1;
         ngates = setGateOpenMask(ngates, gi);
       }
-      // if stepping onto a key cell and key still there in this abstract state? hard to know.
-      // we approximate by not consuming keys here except gates; real game will pick them up.
-      const ns = { x: nx, y: ny, keys: nkeys, gates: ngates };
+      // pick up key if present and not yet picked in this abstract state
+      const ki = keyIndex(maze, nx, ny);
+      if (ncell.key && !isPickedMask(npicked, ki)) {
+        nkeys += 1;
+        npicked = setPickedMask(npicked, ki);
+      }
+      const ns = { x: nx, y: ny, keys: nkeys, gates: ngates, picked: npicked };
       const nk = k(ns);
       if (prev.has(nk)) continue;
       prev.set(nk, k(cur));
       q.push(ns);
-      if (prev.size > 12000) return null;
+      if (prev.size > 20000) return null;
     }
   }
   return null;
 }
 
 function gateIndex(maze, x, y) {
-  // deterministic index by scanning
   let i = 0;
   for (const c of maze.cells) {
     if (c.gate) {
@@ -78,6 +83,24 @@ function gateMask(maze) {
 function isGateOpenMask(mask, i) { return i < 0 ? true : (mask & (1 << i)) !== 0; }
 function setGateOpenMask(mask, i) { return i < 0 ? mask : (mask | (1 << i)); }
 
+function keyIndex(maze, x, y) {
+  let i = 0;
+  for (const c of maze.cells) {
+    if (c.key) {
+      if (c.x === x && c.y === y) return i;
+      i += 1;
+    }
+  }
+  return -1;
+}
+function pickedMask(maze) {
+  // keys that are already gone from the map are "picked"
+  // (we only index cells that currently have keys; none picked at start except none exist)
+  return 0;
+}
+function isPickedMask(mask, i) { return i < 0 ? false : (mask & (1 << i)) !== 0; }
+function setPickedMask(mask, i) { return i < 0 ? mask : (mask | (1 << i)); }
+
 function reconstruct(prev, endKey) {
   const path = [];
   let k = endKey;
@@ -96,13 +119,13 @@ function reconstruct(prev, endKey) {
   return out;
 }
 
-// Find nearest reachable target cell of a type.
+// Find nearest reachable target cell of a type (BFS over real move rules + key pickups).
 function findTarget(game, predicate) {
   const maze = game.maze;
-  const start = { x: game.player.x, y: game.player.y, keys: game.keys, gates: gateMask(maze) };
+  const start = { x: game.player.x, y: game.player.y, keys: game.keys, gates: gateMask(maze), picked: pickedMask(maze) };
   const q = [start];
   const prev = new Map();
-  const k = (s) => `${s.x},${s.y}|${s.keys}|${s.gates}`;
+  const k = (s) => `${s.x},${s.y}|${s.keys}|${s.gates}|${s.picked}`;
   prev.set(k(start), null);
   const dirs = [{name:'N',dx:0,dy:-1},{name:'E',dx:1,dy:0},{name:'S',dx:0,dy:1},{name:'W',dx:-1,dy:0}];
   for (let head = 0; head < q.length; head += 1) {
@@ -119,18 +142,24 @@ function findTarget(game, predicate) {
       const ncell = cellAt(maze, nx, ny);
       let nkeys = cur.keys;
       let ngates = cur.gates;
+      let npicked = cur.picked;
       const gi = gateIndex(maze, nx, ny);
       if (ncell.gate && !isGateOpenMask(ngates, gi)) {
         if (nkeys <= 0) continue;
         nkeys -= 1;
         ngates = setGateOpenMask(ngates, gi);
       }
-      const ns = { x: nx, y: ny, keys: nkeys, gates: ngates };
+      const ki = keyIndex(maze, nx, ny);
+      if (ncell.key && !isPickedMask(npicked, ki)) {
+        nkeys += 1;
+        npicked = setPickedMask(npicked, ki);
+      }
+      const ns = { x: nx, y: ny, keys: nkeys, gates: ngates, picked: npicked };
       const nk = k(ns);
       if (prev.has(nk)) continue;
       prev.set(nk, k(cur));
       q.push(ns);
-      if (prev.size > 12000) return null;
+      if (prev.size > 20000) return null;
     }
   }
   return null;
@@ -253,13 +282,17 @@ export function stageShot(name, seed) {
     runTicks(game, 0.2);
     // grab nearest shard first for visual interest
     const shardPath = findTarget(game, (c) => c.shard);
-    if (shardPath && shardPath.length < 18) {
+    if (shardPath && shardPath.length < 20) {
       moveAlongPath(game, shardPath);
     }
+    // explore a bit off-route so the minimap/fog shows real exploration
+    const explore1 = findTarget(game, (c) => !c.exit && !c.start && !game.explored.has(`${c.x},${c.y}`));
+    if (explore1 && explore1.length < 18) moveAlongPath(game, explore1.slice(0, Math.min(explore1.length, 10)));
+
     // then move toward exit but stop partway
     const exitPath = findTarget(game, (c) => c.exit);
     if (exitPath) {
-      const partial = Math.max(4, Math.floor(exitPath.length * 0.55));
+      const partial = Math.max(5, Math.floor(exitPath.length * (name === 'map' ? 0.65 : 0.55)));
       moveAlongPath(game, exitPath.slice(0, partial));
     }
     // let some time pass for bob/animation
@@ -268,18 +301,22 @@ export function stageShot(name, seed) {
     if (game.screen !== SCREEN.PLAY) {
       // if accidentally finished, reload and do less
       startRun(game, seed);
+      const sp = findTarget(game, (c) => c.shard);
+      if (sp && sp.length < 14) moveAlongPath(game, sp);
       const ep = findTarget(game, (c) => c.exit);
-      if (ep) moveAlongPath(game, ep.slice(0, Math.max(3, Math.floor(ep.length * 0.4))));
+      if (ep) moveAlongPath(game, ep.slice(0, Math.max(4, Math.floor(ep.length * 0.45))));
       runTicks(game, 0.3);
     }
     if (name === 'map') {
       game.bigMap = true;
-      game.message = 'Map opened. Fog shows where your lantern has been.';
+      game.message = 'Map opened. Fog clears where your lantern has been.';
       game.messageTimer = 5;
     } else {
       game.message = 'Follow the cyan beacon. Wrong turns cost oil.';
       game.messageTimer = 5;
     }
+    // make sure the map shot has a nice oil/time state
+    game.time = Math.max(game.time, 18.4);
     return game;
   }
 
@@ -289,14 +326,14 @@ export function stageShot(name, seed) {
     // pick up a shard or two on the way if convenient
     for (let i = 0; i < 2; i += 1) {
       const sp = findTarget(game, (c) => c.shard);
-      if (sp && sp.length < 14) moveAlongPath(game, sp);
+      if (sp && sp.length < 16) moveAlongPath(game, sp);
     }
-    solveToExit(game, 500);
+    solveToExit(game, 600);
     runTicks(game, 0.2);
     // if somehow not cleared, force: teleport logic not allowed; instead do more solving
     if (game.screen === SCREEN.PLAY) {
       // try harder
-      for (let i = 0; i < 5 && game.screen === SCREEN.PLAY; i += 1) {
+      for (let i = 0; i < 8 && game.screen === SCREEN.PLAY; i += 1) {
         const ep = findTarget(game, (c) => c.exit);
         if (ep) moveAlongPath(game, ep);
         else {
@@ -311,7 +348,7 @@ export function stageShot(name, seed) {
     }
     // if still play, show play near exit
     if (game.screen === SCREEN.PLAY) {
-      game.message = 'Almost there...';
+      game.message = 'Almost there... the beacon is close.';
       game.messageTimer = 2;
     }
     return game;

@@ -1,5 +1,6 @@
 // Maze generation and feature placement for Underglow.
 // Grid uses recursive backtracker. Features: exit, shards, keys, gates, drift doors, blink pickups.
+// The generator places tools so routes can change (keys/gates, drift doors, blink rune pickup).
 import { randInt, choice, shuffle } from './random.js';
 import { SHARDS_PER_LEVEL, BLINK } from './config.js';
 

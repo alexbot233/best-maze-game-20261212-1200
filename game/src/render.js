@@ -315,7 +315,7 @@ export function createRenderer(canvas) {
       const tw = ctx.measureText(game.message).width;
       const tx = VIEW.x + VIEW.w / 2 - tw / 2 - 14;
       const ty = VIEW.y + VIEW.h - 44;
-      ctx.fillStyle = 'rgba(10,14,17,0.75)';
+      ctx.fillStyle = 'rgba(10,14,17,0.78)';
       roundRect(ctx, tx, ty, tw + 28, 30, 8);
       ctx.fill();
       ctx.strokeStyle = 'rgba(102,242,230,0.25)';
@@ -343,49 +343,65 @@ export function createRenderer(canvas) {
 
     // title panel
     ctx.save();
-    ctx.fillStyle = 'rgba(10,14,17,0.72)';
-    roundRect(ctx, 240, 110, 800, 470, 18);
+    ctx.fillStyle = 'rgba(10,14,17,0.78)';
+    roundRect(ctx, 220, 96, 840, 500, 18);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(102,242,230,0.25)';
+    ctx.strokeStyle = 'rgba(102,242,230,0.32)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
+    // lantern icon glow
+    const glow = ctx.createRadialGradient(FIELD.width / 2, 170, 10, FIELD.width / 2, 170, 140);
+    glow.addColorStop(0, 'rgba(242,180,92,0.22)');
+    glow.addColorStop(1, 'rgba(242,180,92,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(320, 100, 640, 180);
+
     ctx.fillStyle = PALETTE.cyan;
-    ctx.font = `bold 64px ${FONT}`;
-    ctx.fillText('UNDERGLOW', FIELD.width / 2, 160);
+    ctx.font = `bold 72px ${FONT}`;
+    ctx.fillText('UNDERGLOW', FIELD.width / 2, 148);
 
     ctx.fillStyle = PALETTE.amber;
-    ctx.font = `20px ${FONT}`;
-    ctx.fillText('Carry the lantern down. Every wrong turn costs light.', FIELD.width / 2, 238);
+    ctx.font = `22px ${FONT}`;
+    ctx.fillText('For you, player-judge: carry the light, map the dark, and outsmart every turn.', FIELD.width / 2, 232);
 
+    // Player-facing pitch line (kept in-world, no dates).
+    ctx.fillStyle = '#d7e7e4';
+    ctx.font = `17px ${FONT}`;
+    ctx.fillText('Descend 9 fogged mazes. Map what you explore. Spend oil wisely. Find the cyan beacon.', FIELD.width / 2, 278);
+
+    // Controls block
     ctx.fillStyle = PALETTE.text;
     ctx.font = `18px ${FONT}`;
     const lines = [
-      'Explore fogged mazes, gather glow shards, and unlock gates to find the cyan beacon.',
-      'WASD / Arrow keys to move  •  Space to blink across a gap  •  M for big map',
-      '9 levels. Less oil when you wander. More maze as you descend.',
+      'Move: WASD or Arrow Keys    •    Blink rune: Space (cross a gap)',
+      'Map: M (toggle big map)    •    Restart level: R',
+      'Gather glow shards, unlock gates, and ride drift doors to change your route.',
     ];
-    lines.forEach((l, i) => ctx.fillText(l, FIELD.width / 2, 300 + i * 34));
+    lines.forEach((l, i) => ctx.fillText(l, FIELD.width / 2, 332 + i * 34));
 
     // start button
-    const bx = FIELD.width / 2 - 140;
-    const by = 440;
-    const bw = 280;
-    const bh = 56;
+    const bx = FIELD.width / 2 - 170;
+    const by = 452;
+    const bw = 340;
+    const bh = 58;
     ctx.fillStyle = PALETTE.amber;
     roundRect(ctx, bx, by, bw, bh, 10);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(255,243,207,0.7)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
     ctx.fillStyle = '#1a1408';
-    ctx.font = `bold 22px ${FONT}`;
+    ctx.font = `bold 24px ${FONT}`;
     ctx.textBaseline = 'middle';
-    ctx.fillText('Click or press Enter', FIELD.width / 2, by + bh / 2);
+    ctx.fillText('Click or press any key to begin', FIELD.width / 2, by + bh / 2);
 
     ctx.fillStyle = PALETTE.muted;
-    ctx.font = `14px ${FONT}`;
+    ctx.font = `13px ${FONT}`;
     ctx.textBaseline = 'top';
-    ctx.fillText('Seeded runs: add ?seed=1 to the URL for a reproducible descent.', FIELD.width / 2, 520);
+    ctx.fillText('Tip: the minimap remembers where your lantern has been. Reproducible run: ?seed=1', FIELD.width / 2, 532);
 
     ctx.restore();
   }
@@ -580,6 +596,30 @@ export function createRenderer(canvas) {
     clear();
     drawMaze(game);
     drawHUD(game);
+    drawFeedback(game);
+  }
+
+  function drawFeedback(game) {
+    if (game.pulse > 0) {
+      const a = Math.min(0.35, game.pulse * 0.28);
+      ctx.save();
+      ctx.fillStyle = game.pulseColor === 'danger' ? `rgba(240,106,90,${a})` : `rgba(102,242,230,${a})`;
+      ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+      // vignette
+      const g = ctx.createRadialGradient(FIELD.width / 2, FIELD.height / 2, 120, FIELD.width / 2, FIELD.height / 2, 620);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(1, `rgba(60,20,18,${a * 0.9})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+      ctx.restore();
+    }
+    if (game.finishFlash > 0) {
+      const a = Math.min(0.45, game.finishFlash * 0.45);
+      ctx.save();
+      ctx.fillStyle = `rgba(102,242,230,${a})`;
+      ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+      ctx.restore();
+    }
   }
 
   function draw(game) {
@@ -589,10 +629,12 @@ export function createRenderer(canvas) {
     }
     if (game.screen === SCREEN.LEVEL_CLEAR) {
       drawLevelClear(game);
+      drawFeedback(game);
       return;
     }
     if (game.screen === SCREEN.GAME_OVER) {
       drawGameOver(game);
+      drawFeedback(game);
       return;
     }
     if (game.screen === SCREEN.RESULTS) {

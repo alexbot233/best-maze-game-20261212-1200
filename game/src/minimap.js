@@ -16,7 +16,7 @@ export function drawMinimap(ctx, game, rect, opts = {}) {
 
   // background
   ctx.save();
-  ctx.fillStyle = 'rgba(8,12,14,0.88)';
+  ctx.fillStyle = 'rgba(8,12,14,0.92)';
   ctx.fillRect(x, y, w, h);
   ctx.strokeStyle = PALETTE.panelLine;
   ctx.lineWidth = 1;
@@ -28,26 +28,26 @@ export function drawMinimap(ctx, game, rect, opts = {}) {
   ctx.clip();
 
   // fog base
-  ctx.fillStyle = '#0b1013';
+  ctx.fillStyle = '#0a0f12';
   ctx.fillRect(ox, oy, maze.cols * cellSize, maze.rows * cellSize);
 
   // explored floor
   for (let cy = 0; cy < maze.rows; cy += 1) {
     for (let cx = 0; cx < maze.cols; cx += 1) {
       const key = `${cx},${cy}`;
-      const seen = game.explored.has(key);
+      const seen = game.explored.has(key) || opts.revealAll;
       const px = ox + cx * cellSize;
       const py = oy + cy * cellSize;
       if (seen) {
-        ctx.fillStyle = '#1a2528';
+        ctx.fillStyle = '#1d2c30';
         ctx.fillRect(px, py, cellSize + 0.5, cellSize + 0.5);
       }
     }
   }
 
   // walls for explored cells (draw thin)
-  ctx.strokeStyle = '#6fb8aa';
-  ctx.lineWidth = Math.max(0.8, cellSize * 0.18);
+  ctx.strokeStyle = '#8ee6d8';
+  ctx.lineWidth = Math.max(0.9, cellSize * 0.2);
   ctx.beginPath();
   for (let cy = 0; cy < maze.rows; cy += 1) {
     for (let cx = 0; cx < maze.cols; cx += 1) {
@@ -128,11 +128,11 @@ export function drawMinimap(ctx, game, rect, opts = {}) {
   ctx.stroke();
 
   // label
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '10px system-ui, sans-serif';
+  ctx.fillStyle = '#d7e7e4';
+  ctx.font = 'bold 11px system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillText('MAP (M)', x + 6, y + 4);
+  ctx.fillText('MAP  (M)', x + 6, y + 4);
 
   ctx.restore();
 }

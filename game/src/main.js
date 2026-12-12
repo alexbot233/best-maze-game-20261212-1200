@@ -6,7 +6,7 @@ import { createGame, startRun, update, restartLevel, advanceAfterClear, SCREEN }
 import { createRenderer } from './render.js';
 import { createInput } from './input.js';
 import { createPlayerController, requestMove, requestBlink } from './player.js';
-import { ensureAudio, sfxStep, sfxBump, sfxShard, sfxKey, sfxUnlock, sfxBlink, sfxWin, sfxDrain, sfxDrift } from './audio.js';
+import { ensureAudio, sfxStep, sfxBump, sfxShard, sfxKey, sfxUnlock, sfxBlink, sfxWin, sfxDrain, sfxDrift, sfxWrongTurn } from './audio.js';
 import { stageShot } from './shots.js';
 
 const MAX_FRAME = 0.25;
@@ -72,6 +72,11 @@ function runGame() {
 
   function handleMove(dir) {
     unlockAudio();
+    if (game.screen === SCREEN.TITLE) {
+      startRun(game, seed);
+      setStatus('Playing Underglow. Find the cyan beacon.');
+      return;
+    }
     if (game.screen !== SCREEN.PLAY) return;
     const beforeX = game.player.x;
     const beforeY = game.player.y;
@@ -88,10 +93,19 @@ function runGame() {
 
   function handleBlink() {
     unlockAudio();
-    if (game.screen !== SCREEN.PLAY) return;
-    const res = requestBlink(game, ctrl);
-    if (res.ok) sfxBlink();
-    else if (!res.buffered) sfxBump();
+    if (game.screen === SCREEN.TITLE) {
+      startRun(game, seed);
+      setStatus('Playing Underglow. Find the cyan beacon.');
+      return;
+    }
+    if (game.screen === SCREEN.PLAY) {
+      const res = requestBlink(game, ctrl);
+      if (res.ok) sfxBlink();
+      else if (!res.buffered) sfxBump();
+      return;
+    }
+    // On non-play screens, Space acts as confirm.
+    handleConfirm();
   }
 
   function handleConfirm() {
@@ -183,7 +197,7 @@ function runGame() {
     onMove: (dir) => {
       held.add(dir);
       handleMove(dir);
-      holdTimer = 0.14; // delay before auto-repeat
+      holdTimer = 0.08; // short delay before auto-repeat, feels instant
     },
     onBlink: handleBlink,
     onConfirm: handleConfirm,
@@ -191,6 +205,20 @@ function runGame() {
     onToggleMap: handleToggleMap,
     onEscape: handleEscape,
     onClick: handleClick,
+    onAnyKey: () => {
+      unlockAudio();
+      if (game.screen === SCREEN.TITLE) {
+        startRun(game, seed);
+        setStatus('Playing Underglow. Find the cyan beacon.');
+      } else if (game.screen === SCREEN.RESULTS) {
+        startRun(game, seed);
+        setStatus('New run started.');
+      } else if (game.screen === SCREEN.GAME_OVER) {
+        // allow any key to relight from game over for convenience
+        restartLevel(game);
+        setStatus('Level restarted.');
+      }
+    },
   });
 
   window.addEventListener('keyup', (e) => {
@@ -212,20 +240,19 @@ function runGame() {
         if (holdTimer <= 0) {
           const res = requestMove(game, ctrl, dir);
           if (res.moved) sfxStep();
-          holdTimer = 0.115; // repeat rate
+          holdTimer = 0.11; // repeat rate (snappy but grid-aligned)
         }
       } else {
         holdTimer = 0;
       }
     } else {
-      holdTimer = 0.05;
+      holdTimer = 0.04;
     }
 
     while (accumulator >= STEP) {
       const beforeScreen = game.screen;
-      const beforeShards = game.shards;
-      const beforeKeys = game.keys;
-      const beforeBlink = game.blinkCharges;
+      const beforeWrong = game.wrongTurns;
+      const beforeOil = game.oil;
       const result = update(game, STEP);
       accumulator -= STEP;
       // sfx based on events
@@ -239,6 +266,10 @@ function runGame() {
           else if (ev.type === 'gameover') sfxDrain();
           else if (ev.type === 'step') sfxStep();
         }
+      }
+      // Wrong-turn feedback: subtle pulse already set in world; add sound.
+      if (game.wrongTurns > beforeWrong && game.screen === SCREEN.PLAY) {
+        sfxWrongTurn();
       }
       // detect gate unlock by message
       if (game.message === 'Gate unlocked.' && game.messageTimer > 0.95) sfxUnlock();

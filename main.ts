@@ -3,6 +3,7 @@
 // no network requests). This script packages the entry for the grader: it copies game/ and
 // screenshots/ from beside this file to /output (or MAKEFUN_OUTPUT_DIR when run locally) and
 // writes /output/dossier.json using the vendored make.fun library.
+// (Polish pass: title/readability/feel tuned; screenshots retaken; vendor/makefun-game.ts untouched.)
 //
 // Local preview:
 //   node serve.ts  (serves game/ on http://localhost:8080)

@@ -73,11 +73,15 @@ export function createGame(seed) {
     bob: 0,
     // for minimap peek
     peek: false,
-  bigMap: false,
+    bigMap: false,
     // input buffer
     queuedDir: null,
     // stats
     wrongTurns: 0,
+    // feedback
+    pulse: 0,
+    pulseColor: 'danger',
+    finishFlash: 0,
   };
   return game;
 }
@@ -130,6 +134,8 @@ export function loadLevel(game) {
   game.queuedDir = null;
   game.wrongTurns = 0;
   game.bigMap = false;
+  game.pulse = 0;
+  game.finishFlash = 0;
   // mark start explored
   markExplored(game, game.player.x, game.player.y);
 }
@@ -220,6 +226,7 @@ function finishLevel(game) {
   game.totalTime += game.time;
   game.totalSteps += game.steps;
   game.screen = SCREEN.LEVEL_CLEAR;
+  game.finishFlash = 1;
   game.message = `Level ${spec.level} clear! Grade ${grade}`;
   game.messageTimer = 2.5;
 }
@@ -306,7 +313,14 @@ export function tryMove(game, dirName) {
 
   // oil drain
   let drain = LANTERN.oilPerStep;
-  if (wrong) { drain += LANTERN.oilPerWrongStep; game.wrongTurns += 1; }
+  if (wrong) {
+    drain += LANTERN.oilPerWrongStep;
+    game.wrongTurns += 1;
+    game.pulse = 1;
+    game.pulseColor = 'danger';
+    game.message = 'Wrong turn. Your lantern sputters.';
+    game.messageTimer = 0.7;
+  }
   game.oil -= drain;
 
   markExplored(game, toX, toY);
@@ -319,6 +333,8 @@ export function tryBlink(game) {
   if (game.blinkCharges <= 0) {
     game.message = 'No blink charges.';
     game.messageTimer = 0.8;
+    game.pulse = 0.35;
+    game.pulseColor = 'danger';
     return { ok: false };
   }
   const p = game.player;
@@ -347,6 +363,8 @@ export function tryBlink(game) {
   if (!landed) {
     game.message = 'Blink blocked.';
     game.messageTimer = 0.8;
+    game.pulse = 0.35;
+    game.pulseColor = 'danger';
     return { ok: false };
   }
   game.blinkCharges -= 1;
@@ -365,6 +383,8 @@ export function tryBlink(game) {
 export function update(game, dt) {
   if (game.screen !== SCREEN.PLAY) {
     if (game.messageTimer > 0) game.messageTimer -= dt;
+    if (game.pulse > 0) game.pulse = Math.max(0, game.pulse - dt * 2.2);
+    if (game.finishFlash > 0) game.finishFlash = Math.max(0, game.finishFlash - dt * 1.5);
     game.bob += dt;
     return { events: [] };
   }
@@ -372,6 +392,8 @@ export function update(game, dt) {
   game.time += dt;
   game.bob += dt;
   if (game.messageTimer > 0) game.messageTimer -= dt;
+  if (game.pulse > 0) game.pulse = Math.max(0, game.pulse - dt * 2.8);
+  if (game.finishFlash > 0) game.finishFlash = Math.max(0, game.finishFlash - dt * 1.8);
 
   // idle oil drain
   game.oil -= LANTERN.oilPerSecondIdle * dt;
@@ -400,7 +422,8 @@ export function update(game, dt) {
         if (nx >= 0 && ny >= 0 && nx < game.maze.cols && ny < game.maze.rows) {
           const ncell = cellAt(game.maze, nx, ny);
           const fromCell = landed;
-          if (!fromCell.walls[d.name] && !(ncell.gate && !ncell.gateOpen)) {
+          // Prevent infinite drift loops by not drifting if we just drifted into this same tile.
+          if (!fromCell.walls[d.name] && !(ncell.gate && !ncell.gateOpen) && !m.drift) {
             // auto-slide
             game.move = { fromX: m.toX, fromY: m.toY, toX: nx, toY: ny, t: 0, dur: 0.09, drift: true, wrong: false, dir: d.name };
             game.player.x = nx;
@@ -422,8 +445,9 @@ export function update(game, dt) {
         game.move = null;
       }
 
-      // check exit
-      if (!game.move && game.player.x === game.maze.exit.x && game.player.y === game.maze.exit.y) {
+      // check exit (also after drift landing)
+      if (game.player.x === game.maze.exit.x && game.player.y === game.maze.exit.y) {
+        game.move = null;
         events.push({ type: 'win' });
         finishLevel(game);
         return { events };
@@ -454,6 +478,8 @@ export function update(game, dt) {
   revealAround(game, game.player.rx, game.player.ry, 2.2);
 
   if (checkFail(game)) {
+    game.pulse = 1;
+    game.pulseColor = 'danger';
     events.push({ type: 'gameover' });
   }
 

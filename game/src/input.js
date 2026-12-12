@@ -33,6 +33,9 @@ export function createInput(target, callbacks) {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       callbacks.onEscape && callbacks.onEscape();
+    } else {
+      // Any other key can start/confirm from non-play screens (title wants "press any key").
+      callbacks.onAnyKey && callbacks.onAnyKey(e.key);
     }
   }
 

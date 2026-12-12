@@ -39,6 +39,10 @@ export function sfxStep() {
 export function sfxBump() {
   beep({ freq: 90, dur: 0.06, type: 'square', vol: 0.03, slide: -20 });
 }
+export function sfxWrongTurn() {
+  beep({ freq: 140, dur: 0.08, type: 'sawtooth', vol: 0.05, slide: -60 });
+  setTimeout(() => beep({ freq: 90, dur: 0.1, type: 'triangle', vol: 0.035, slide: -20 }), 45);
+}
 export function sfxShard() {
   beep({ freq: 660, dur: 0.09, type: 'sine', vol: 0.07, slide: 220 });
   setTimeout(() => beep({ freq: 990, dur: 0.1, type: 'sine', vol: 0.06, slide: 120 }), 50);

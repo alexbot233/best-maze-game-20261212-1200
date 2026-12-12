@@ -35,6 +35,7 @@ export function flushBuffered(game, ctrl) {
   return tryMove(game, next);
 }
 
+// Utility used by input/aiming logic to convert a pointer delta into a facing direction.
 export function facingFromDelta(dx, dy) {
   if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? 'E' : 'W';
   if (dy !== 0) return dy > 0 ? 'S' : 'N';
