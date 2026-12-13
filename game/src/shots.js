@@ -10,8 +10,15 @@ function applySteps(state, player, path, maxSteps) {
     const b = path[i];
     const dx = Math.sign(b.x - a.x);
     const dy = Math.sign(b.y - a.y);
-    const res = tryStepPlayer(state, player.x, player.y, dx, dy);
-    if (!res.moved) break;
+    let res = tryStepPlayer(state, player.x, player.y, dx, dy);
+    // If gate was just unlocked, step again into the now-open gate tile.
+    if (!res.moved && res.reason === 'unlock') {
+      res = tryStepPlayer(state, player.x, player.y, dx, dy);
+    }
+    if (!res.moved) {
+      // Try to recover by skipping (should be rare on a valid path)
+      continue;
+    }
     startStep(player, dx, dy);
     player.x = res.nx;
     player.y = res.ny;
@@ -21,6 +28,7 @@ function applySteps(state, player, path, maxSteps) {
     steps++;
     if (state.status === 'won' || state.status === 'dead') break;
   }
+  // Ensure explored around final position
   return steps;
 }
 

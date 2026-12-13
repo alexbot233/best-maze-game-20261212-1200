@@ -1,7 +1,7 @@
 import { generateLevel, canMove } from './maze.js';
 import {
   OIL_START, OIL_DRAIN_PER_STEP, OIL_DRAIN_WRONG_TURN, OIL_SHARD_REFILL,
-  LANTERN_RADIUS_BASE, LANTERN_RADIUS_MAX, BLINK_CHARGES_PER_LEVEL, LEVELS, PARS
+  LANTERN_RADIUS_BASE, LANTERN_RADIUS_MAX, BLINK_CHARGES_PER_LEVEL, BLINK_RANGE, LEVELS, PARS
 } from './config.js';
 import { makeRng } from './random.js';
 

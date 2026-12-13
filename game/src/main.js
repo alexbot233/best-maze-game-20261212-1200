@@ -206,9 +206,9 @@ function loop(ts) {
   // render
   ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
   if (state && player) {
-    renderGame(ctx, state, player, performance.now());
+    renderGame(ctx, state, player, performance.now(), { bigMap });
   } else {
-    renderGame(ctx, null, null, performance.now());
+    renderGame(ctx, null, null, performance.now(), { bigMap });
   }
 
   requestAnimationFrame(loop);
@@ -232,9 +232,10 @@ function showLevelEnd() {
     run = shotState.run;
     state = shotState.state;
     player = shotState.player;
+    if (shot === 'map') bigMap = true;
     showScreen(mode === 'title' ? 'title' : (mode === 'results' ? 'results' : 'play'));
     if (mode === 'results') showResults();
-    if (mode === 'levelEnd' || shot === 'end') { showLevelEnd(); showScreen('levelEnd'); }
+    if (shot === 'end') { showLevelEnd(); showScreen('levelEnd'); mode = 'levelEnd'; }
     // render once
     renderGame(ctx, state, player, performance.now());
     updateHud();

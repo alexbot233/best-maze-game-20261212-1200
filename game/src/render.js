@@ -4,7 +4,7 @@ import {
 import { getLanternRadius } from './world.js';
 import { renderMinimap } from './minimap.js';
 
-export function renderGame(ctx, state, player, timeMs) {
+export function renderGame(ctx, state, player, timeMs, opts = {}) {
   ctx.fillStyle = PALETTE.bg;
   ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
@@ -136,7 +136,11 @@ export function renderGame(ctx, state, player, timeMs) {
   }
 
   // minimap
-  renderMinimap(ctx, state, 220, 180, CANVAS_W - 230, 10);
+  const miniW = opts.bigMap ? 420 : 220;
+  const miniH = opts.bigMap ? 320 : 180;
+  const miniX = opts.bigMap ? CANVAS_W - miniW - 20 : CANVAS_W - miniW - 10;
+  const miniY = 10;
+  renderMinimap(ctx, state, miniW, miniH, miniX, miniY);
 
   // HUD text is DOM; but draw some canvas hints? not necessary
 }
