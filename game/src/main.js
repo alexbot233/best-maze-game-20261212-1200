@@ -1,292 +1,246 @@
-// Bootstrapping and screen flow for Underglow.
-// Runs the game loop, wires input/audio, and supports deterministic ?shot= scenes.
-import { FIELD, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createGame, startRun, update, restartLevel, advanceAfterClear, SCREEN } from './world.js';
-import { createRenderer } from './render.js';
-import { createInput } from './input.js';
-import { createPlayerController, requestMove, requestBlink } from './player.js';
-import { ensureAudio, sfxStep, sfxBump, sfxShard, sfxKey, sfxUnlock, sfxBlink, sfxWin, sfxDrain, sfxDrift, sfxWrongTurn } from './audio.js';
-import { stageShot } from './shots.js';
+import { CANVAS_W, CANVAS_H, GAME_TITLE, LEVELS, PARS } from './config.js';
+import { createRun, makeLevelState, tryStepPlayer, tryBlink, gradeForLevel } from './world.js';
+import { createPlayer, setPlayerPos, startStep, bufferInput, updatePlayer } from './player.js';
+import { renderGame } from './render.js';
+import { setupInput } from './input.js';
+import { getShotState } from './shots.js';
+import * as audio from './audio.js';
 
-const MAX_FRAME = 0.25;
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const elTitle = document.getElementById('screenTitle');
+const elHud = document.getElementById('hud');
+const elLevelEnd = document.getElementById('screenLevelEnd');
+const elResults = document.getElementById('screenResults');
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const renderer = createRenderer(canvas);
+const hudLevel = document.getElementById('hudLevel');
+const hudTime = document.getElementById('hudTime');
+const hudSteps = document.getElementById('hudSteps');
+const hudShards = document.getElementById('hudShards');
+const hudOil = document.getElementById('hudOilFill');
+const hudBlink = document.getElementById('hudBlink');
 
-function setStatus(text) {
-  if (status) status.textContent = text;
+let mode = 'title'; // title | play | levelEnd | results
+let run = null;
+let state = null;
+let player = null;
+let lastTs = 0;
+let bigMap = false;
+
+function formatTime(ms) {
+  const total = Math.max(0, Math.floor(ms / 100));
+  const tenths = total % 10;
+  const sec = Math.floor(total / 10) % 60;
+  const min = Math.floor(total / 600);
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${tenths}`;
 }
 
-function isUiClick(game, x, y) {
-  // title start button area
-  if (game.screen === SCREEN.TITLE) {
-    const bx = FIELD.width / 2 - 140;
-    const by = 440;
-    const bw = 280;
-    const bh = 56;
-    return x >= bx && x <= bx + bw && y >= by && y <= by + bh;
-  }
-  return false;
+function showScreen(which) {
+  elTitle.classList.toggle('hidden', which !== 'title');
+  elHud.classList.toggle('hidden', which === 'title' || which === 'results');
+  elLevelEnd.classList.toggle('hidden', which !== 'levelEnd');
+  elResults.classList.toggle('hidden', which !== 'results');
 }
 
-function runShotMode(name) {
-  const game = stageShot(name, seed);
-  let painted = 0;
-  function paint() {
-    // size canvas for screenshot
-    canvas.width = FIELD.width;
-    canvas.height = FIELD.height;
-    renderer.draw(game);
-    painted += 1;
-    if (painted < 2) {
-      requestAnimationFrame(paint);
-    } else {
-      window.__shotReady = true;
-      window.__shotName = name;
-    }
-  }
-  requestAnimationFrame(paint);
+function startGame(seed) {
+  audio.unlockAudio();
+  run = createRun(seed || '1');
+  run.levelIndex = 0;
+  loadLevel();
+  mode = 'play';
+  showScreen('play');
 }
 
-function runGame() {
-  const game = createGame(seed);
-  const ctrl = createPlayerController();
-  let accumulator = 0;
-  let last = performance.now();
-  let audioReady = false;
-  let started = false;
+function loadLevel() {
+  state = makeLevelState(run, run.levelIndex);
+  player = createPlayer(state.level.start.x, state.level.start.y);
+  lastTs = performance.now();
+}
 
-  function unlockAudio() {
-    if (!audioReady) {
-      ensureAudio();
-      audioReady = true;
-    }
+function restartLevel() {
+  if (!run) return;
+  audio.unlockAudio();
+  state = makeLevelState(run, run.levelIndex);
+  player = createPlayer(state.level.start.x, state.level.start.y);
+}
+
+function tryMove(dx, dy) {
+  if (!state || !player || state.status !== 'playing') return false;
+  const res = tryStepPlayer(state, player.x, player.y, dx, dy);
+  if (!res.moved) {
+    if (res.reason === 'unlock') audio.sfxUnlock();
+    else if (res.reason === 'locked') audio.sfxBump();
+    else if (res.reason === 'drift') audio.sfxBump();
+    else audio.sfxBump();
+    return false;
   }
+  startStep(player, dx, dy);
+  audio.sfxStep();
+  // check pickups by comparing (simple): if shard picked up, sfx
+  // We infer: oil increased a lot? easier: just play occasionally; do a quick check
+  return true;
+}
 
-  function handleMove(dir) {
-    unlockAudio();
-    if (game.screen === SCREEN.TITLE) {
-      startRun(game, seed);
-      setStatus('Playing Underglow. Find the cyan beacon.');
-      return;
-    }
-    if (game.screen !== SCREEN.PLAY) return;
-    const beforeX = game.player.x;
-    const beforeY = game.player.y;
-    const res = requestMove(game, ctrl, dir);
-    if (res.moved) {
-      sfxStep();
-      // queued move will sfx when it executes; we detect via events in update
-    } else if (res.wall) {
-      sfxBump();
-    } else if (res.locked) {
-      sfxBump();
-    }
+function doBlink() {
+  if (!state || !player) return;
+  const res = tryBlink(state, player.x, player.y, player.facing.x || 0, player.facing.y || 1);
+  if (res && res.nx !== undefined) {
+    setPlayerPos(player, res.nx, res.ny);
+    audio.sfxBlink();
   }
+}
 
-  function handleBlink() {
-    unlockAudio();
-    if (game.screen === SCREEN.TITLE) {
-      startRun(game, seed);
-      setStatus('Playing Underglow. Find the cyan beacon.');
-      return;
-    }
-    if (game.screen === SCREEN.PLAY) {
-      const res = requestBlink(game, ctrl);
-      if (res.ok) sfxBlink();
-      else if (!res.buffered) sfxBump();
-      return;
-    }
-    // On non-play screens, Space acts as confirm.
-    handleConfirm();
+setupInput({
+  onDir: (dx, dy) => {
+    if (mode !== 'play') return;
+    bufferInput(player, { dx, dy }, performance.now());
+  },
+  onBlink: () => {
+    if (mode !== 'play') return;
+    doBlink();
+  },
+  onToggleMap: () => { bigMap = !bigMap; },
+  onRestart: () => {
+    if (mode === 'play') restartLevel();
   }
+});
 
-  function handleConfirm() {
-    unlockAudio();
-    if (game.screen === SCREEN.TITLE) {
-      startRun(game, seed);
-      started = true;
-      setStatus('Playing Underglow. Find the cyan beacon.');
-    } else if (game.screen === SCREEN.LEVEL_CLEAR) {
-      advanceAfterClear(game);
-      if (game.screen === SCREEN.RESULTS) {
-        sfxWin();
-        setStatus('Descent complete.');
-      } else {
-        setStatus(`Level ${game.level}.`);
-      }
-    } else if (game.screen === SCREEN.RESULTS) {
-      startRun(game, seed);
-      setStatus('New run started.');
-    } else if (game.screen === SCREEN.GAME_OVER) {
-      startRun(game, seed);
-      setStatus('New run started.');
-    }
-  }
+document.getElementById('btnStart').addEventListener('click', () => {
+  const seed = (document.getElementById('seedInput').value || '1').trim();
+  startGame(seed);
+});
 
-  function handleRestart() {
-    unlockAudio();
-    if (game.screen === SCREEN.PLAY || game.screen === SCREEN.GAME_OVER) {
-      restartLevel(game);
-      setStatus('Level restarted.');
-    } else if (game.screen === SCREEN.RESULTS || game.screen === SCREEN.LEVEL_CLEAR) {
-      startRun(game, seed);
-      setStatus('Run restarted.');
-    }
-  }
+document.getElementById('btnRestartLevel').addEventListener('click', () => restartLevel());
 
-  function handleToggleMap() {
-    if (game.screen === SCREEN.PLAY) {
-      game.bigMap = !game.bigMap;
-    }
-  }
-
-  function handleEscape() {
-    if (game.bigMap) { game.bigMap = false; return; }
-    if (game.screen === SCREEN.PLAY) {
-      // no pause screen; just toggle map off / noop
-      game.bigMap = false;
-    }
-  }
-
-  function handleClick(x, y) {
-    unlockAudio();
-    if (game.screen === SCREEN.TITLE) {
-      // click anywhere on title starts (button is nice but be generous)
-      startRun(game, seed);
-      started = true;
-      setStatus('Playing Underglow. Find the cyan beacon.');
-      return;
-    }
-    if (game.screen === SCREEN.LEVEL_CLEAR) {
-      advanceAfterClear(game);
-      if (game.screen === SCREEN.RESULTS) sfxWin();
-      return;
-    }
-    if (game.screen === SCREEN.RESULTS) {
-      startRun(game, seed);
-      return;
-    }
-    if (game.screen === SCREEN.GAME_OVER) {
-      // click does nothing special; R restarts
-    }
-    // click minimap to toggle big map
-    const mm = { x: 1010, y: 18, w: 252, h: 170 };
-    if (x >= mm.x && x <= mm.x + mm.w && y >= mm.y && y <= mm.y + mm.h) {
-      handleToggleMap();
-    }
-  }
-
-  // Track held directions for smooth hold-to-move.
-  const held = new Set();
-  let holdTimer = 0;
-  function getHeldDir() {
-    let last = null;
-    for (const v of held) last = v;
-    return last;
-  }
-
-  createInput(canvas, {
-    onMove: (dir) => {
-      held.add(dir);
-      handleMove(dir);
-      holdTimer = 0.08; // short delay before auto-repeat, feels instant
-    },
-    onBlink: handleBlink,
-    onConfirm: handleConfirm,
-    onRestart: handleRestart,
-    onToggleMap: handleToggleMap,
-    onEscape: handleEscape,
-    onClick: handleClick,
-    onAnyKey: () => {
-      unlockAudio();
-      if (game.screen === SCREEN.TITLE) {
-        startRun(game, seed);
-        setStatus('Playing Underglow. Find the cyan beacon.');
-      } else if (game.screen === SCREEN.RESULTS) {
-        startRun(game, seed);
-        setStatus('New run started.');
-      } else if (game.screen === SCREEN.GAME_OVER) {
-        // allow any key to relight from game over for convenience
-        restartLevel(game);
-        setStatus('Level restarted.');
-      }
-    },
+document.getElementById('btnNextLevel').addEventListener('click', () => {
+  if (!run || !state) return;
+  run.totalTimeMs += state.levelTimeMs;
+  run.totalSteps += state.levelSteps;
+  run.totalShards += state.levelShards;
+  run.results.push({
+    level: run.levelIndex + 1,
+    timeMs: state.levelTimeMs,
+    steps: state.levelSteps,
+    shards: state.levelShards,
+    grade: gradeForLevel(run.levelIndex, state.levelTimeMs, state.levelSteps)
   });
+  run.levelIndex++;
+  if (run.levelIndex >= LEVELS) {
+    mode = 'results';
+    showResults();
+    showScreen('results');
+  } else {
+    loadLevel();
+    mode = 'play';
+    showScreen('play');
+  }
+});
 
-  window.addEventListener('keyup', (e) => {
-    const map = { ArrowUp:'N', ArrowDown:'S', ArrowLeft:'W', ArrowRight:'E', w:'N', a:'W', s:'S', d:'E', W:'N', A:'W', S:'S', D:'E' };
-    if (map[e.key]) held.delete(map[e.key]);
-  });
+document.getElementById('btnPlayAgain').addEventListener('click', () => {
+  mode = 'title';
+  showScreen('title');
+});
 
-  function frame(now) {
-    requestAnimationFrame(frame);
-    const dt = Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    accumulator += dt;
+function showResults() {
+  const el = document.getElementById('resultsList');
+  el.innerHTML = '';
+  let totalTime = run.totalTimeMs;
+  let totalSteps = run.totalSteps;
+  let totalShards = run.totalShards;
+  for (const r of run.results) {
+    const div = document.createElement('div');
+    div.className = 'result-row';
+    div.textContent = `L${r.level}: ${formatTime(r.timeMs)}  ${r.steps} steps  ${r.shards} shards  Grade ${r.grade}`;
+    el.appendChild(div);
+  }
+  const sum = document.createElement('div');
+  sum.className = 'result-sum';
+  sum.textContent = `Total: ${formatTime(totalTime)}  ${totalSteps} steps  ${totalShards} shards`;
+  el.appendChild(sum);
+}
 
-    // hold-to-move: when not moving, if a direction is held, step (auto-repeat)
-    if (game.screen === SCREEN.PLAY && !game.move) {
-      const dir = getHeldDir();
-      if (dir) {
-        holdTimer -= dt;
-        if (holdTimer <= 0) {
-          const res = requestMove(game, ctrl, dir);
-          if (res.moved) sfxStep();
-          holdTimer = 0.11; // repeat rate (snappy but grid-aligned)
-        }
-      } else {
-        holdTimer = 0;
+function updateHud() {
+  if (!state) return;
+  hudLevel.textContent = `Level ${run.levelIndex + 1}/${LEVELS}`;
+  hudTime.textContent = formatTime(state.levelTimeMs + run.totalTimeMs * 0); // show level time
+  hudSteps.textContent = `${state.levelSteps}`;
+  hudShards.textContent = `${state.levelShards}`;
+  const oilPct = Math.max(0, Math.min(100, (state.oil / state.oilMax) * 100));
+  hudOil.style.width = oilPct + '%';
+  hudBlink.textContent = `Blink: ${state.blinkCharges}`;
+}
+
+function loop(ts) {
+  const dt = Math.min(0.05, (ts - lastTs) / 1000);
+  lastTs = ts;
+
+  if (mode === 'play' && state && player) {
+    state.levelTimeMs += dt * 1000;
+    // try to execute movement via tryMove callback logic is handled by buffer+update
+    updatePlayer(player, dt, performance.now(), (dx, dy) => {
+      const res = tryStepPlayer(state, player.x, player.y, dx, dy);
+      if (!res.moved) {
+        if (res.reason === 'unlock') audio.sfxUnlock();
+        else audio.sfxBump();
+        return false;
       }
-    } else {
-      holdTimer = 0.04;
+      startStep(player, dx, dy);
+      audio.sfxStep();
+      return true;
+    });
+
+    if (state.status === 'won') {
+      audio.sfxWin();
+      mode = 'levelEnd';
+      showLevelEnd();
+      showScreen('levelEnd');
+    } else if (state.status === 'dead') {
+      audio.sfxDry();
+      // restart level but keep total time
+      restartLevel();
     }
-
-    while (accumulator >= STEP) {
-      const beforeScreen = game.screen;
-      const beforeWrong = game.wrongTurns;
-      const beforeOil = game.oil;
-      const result = update(game, STEP);
-      accumulator -= STEP;
-      // sfx based on events
-      if (result && result.events) {
-        for (const ev of result.events) {
-          if (ev.type === 'shard') sfxShard();
-          else if (ev.type === 'key') sfxKey();
-          else if (ev.type === 'blink') sfxBlink();
-          else if (ev.type === 'drift') sfxDrift();
-          else if (ev.type === 'win') sfxWin();
-          else if (ev.type === 'gameover') sfxDrain();
-          else if (ev.type === 'step') sfxStep();
-        }
-      }
-      // Wrong-turn feedback: subtle pulse already set in world; add sound.
-      if (game.wrongTurns > beforeWrong && game.screen === SCREEN.PLAY) {
-        sfxWrongTurn();
-      }
-      // detect gate unlock by message
-      if (game.message === 'Gate unlocked.' && game.messageTimer > 0.95) sfxUnlock();
-      if (beforeScreen !== game.screen) {
-        if (game.screen === SCREEN.LEVEL_CLEAR) { /* win sfx already */ }
-      }
-    }
-
-    renderer.draw(game);
+    updateHud();
   }
 
-  setStatus('Underglow. Press Enter or click to start.');
-  requestAnimationFrame(frame);
+  // render
+  ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+  if (state && player) {
+    renderGame(ctx, state, player, performance.now());
+  } else {
+    renderGame(ctx, null, null, performance.now());
+  }
+
+  requestAnimationFrame(loop);
 }
 
-if (shot) {
-  runShotMode(shot);
-} else {
-  runGame();
+function showLevelEnd() {
+  const g = gradeForLevel(run.levelIndex, state.levelTimeMs, state.levelSteps);
+  document.getElementById('levelEndTitle').textContent = `Level ${run.levelIndex + 1} Clear`;
+  document.getElementById('levelEndStats').textContent =
+    `Time: ${formatTime(state.levelTimeMs)}  Steps: ${state.levelSteps}  Shards: ${state.levelShards}  Grade: ${g}`;
 }
+
+// Shot mode
+(function init() {
+  const params = new URLSearchParams(window.location.search);
+  const shot = params.get('shot');
+  if (shot) {
+    const seed = params.get('seed') || '1';
+    const shotState = getShotState(shot, seed);
+    mode = shotState.mode;
+    run = shotState.run;
+    state = shotState.state;
+    player = shotState.player;
+    showScreen(mode === 'title' ? 'title' : (mode === 'results' ? 'results' : 'play'));
+    if (mode === 'results') showResults();
+    if (mode === 'levelEnd' || shot === 'end') { showLevelEnd(); showScreen('levelEnd'); }
+    // render once
+    renderGame(ctx, state, player, performance.now());
+    updateHud();
+    requestAnimationFrame(loop);
+    return;
+  }
+  showScreen('title');
+  requestAnimationFrame(loop);
+})();

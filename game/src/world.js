@@ -1,499 +1,187 @@
-// Game state and rules for Underglow. No rendering, no DOM.
-import { LEVELS, LANTERN, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createMaze, solvePath, neighborsOf, canMove, dirByName } from './maze.js';
+import { generateLevel, canMove } from './maze.js';
+import {
+  OIL_START, OIL_DRAIN_PER_STEP, OIL_DRAIN_WRONG_TURN, OIL_SHARD_REFILL,
+  LANTERN_RADIUS_BASE, LANTERN_RADIUS_MAX, BLINK_CHARGES_PER_LEVEL, LEVELS, PARS
+} from './config.js';
+import { makeRng } from './random.js';
 
-export const SCREEN = {
-  TITLE: 'title',
-  PLAY: 'play',
-  LEVEL_CLEAR: 'level_clear',
-  GAME_OVER: 'game_over',
-  RESULTS: 'results',
-};
-
-function cellAt(maze, x, y) {
-  return maze.cells[y * maze.cols + x];
-}
-
-function bfsDistanceMap(cols, rows, cells, ex, ey) {
-  // distance from each cell to exit, respecting walls but ignoring closed gates (for heuristic) / or respecting? 
-  // We'll respect gates as walls unless open; but for "wrong turn" we want a stable map.
-  // Use a map that treats gates as passable (they're part of intended route).
-  const dist = new Array(cols * rows).fill(Infinity);
-  const q = [{ x: ex, y: ey }];
-  dist[ey * cols + ex] = 0;
-  for (let head = 0; head < q.length; head += 1) {
-    const cur = q[head];
-    const base = dist[cur.y * cols + cur.x];
-    const cell = cellAt({ cols, rows, cells }, cur.x, cur.y);
-    const dirs = [{name:'N',dx:0,dy:-1},{name:'E',dx:1,dy:0},{name:'S',dx:0,dy:1},{name:'W',dx:-1,dy:0}];
-    for (const d of dirs) {
-      if (cell.walls[d.name]) continue;
-      const nx = cur.x + d.dx;
-      const ny = cur.y + d.dy;
-      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
-      const ni = ny * cols + nx;
-      if (dist[ni] !== Infinity) continue;
-      dist[ni] = base + 1;
-      q.push({ x: nx, y: ny });
-    }
-  }
-  return dist;
-}
-
-function keyFor(x, y) { return `${x},${y}`; }
-
-export function createGame(seed) {
-  const game = {
-    seed: seed >>> 0,
-    screen: SCREEN.TITLE,
-    levelIndex: 0, // 0-based into LEVELS
-    level: null,
-    player: null,
-    maze: null,
-    explored: null, // Set of "x,y"
-    time: 0,
-    totalTime: 0,
-    steps: 0,
+export function createRun(seed) {
+  return {
+    seed: String(seed || 'underglow'),
+    levelIndex: 0,
+    totalTimeMs: 0,
     totalSteps: 0,
-    shards: 0,
     totalShards: 0,
-    keys: 0,
-    blinkCharges: 0,
-    oil: 0,
-    maxOil: 0,
-    distMap: null,
-    message: '',
-    messageTimer: 0,
-    results: [], // per-level
-    won: false,
-    gameOverReason: '',
-    // animation state
-    move: null, // {fromX,fromY,toX,toY,t,dur}
-    bob: 0,
-    // for minimap peek
-    peek: false,
-    bigMap: false,
-    // input buffer
-    queuedDir: null,
-    // stats
-    wrongTurns: 0,
-    // feedback
-    pulse: 0,
-    pulseColor: 'danger',
-    finishFlash: 0,
+    results: [],
   };
-  return game;
 }
 
-export function currentSpec(game) {
-  return LEVELS[Math.min(game.levelIndex, LEVELS.length - 1)];
-}
-
-export function startRun(game, seed) {
-  game.seed = (seed >>> 0);
-  game.levelIndex = 0;
-  game.totalTime = 0;
-  game.totalSteps = 0;
-  game.totalShards = 0;
-  game.results = [];
-  game.won = false;
-  game.gameOverReason = '';
-  loadLevel(game);
-  game.screen = SCREEN.PLAY;
-}
-
-export function loadLevel(game) {
-  const spec = currentSpec(game);
-  const rng = createRandom((game.seed ^ Math.imul(game.levelIndex + 1, 2654435761)) >>> 0);
-  const maze = createMaze(rng, spec);
-  game.level = spec.level;
-  game.maze = maze;
-  game.player = {
-    x: maze.start.x,
-    y: maze.start.y,
-    // render position (float) for tween
-    rx: maze.start.x,
-    ry: maze.start.y,
-    facing: 'E',
+export function makeLevelState(run, levelIndex) {
+  const seedStr = `${run.seed}-L${levelIndex + 1}`;
+  const rand = makeRng(seedStr);
+  const cols = Math.min(14 + Math.floor(levelIndex * 1.6), 26);
+  const rows = Math.min(10 + Math.floor(levelIndex * 1.2), 20);
+  const cfg = {
+    cols, rows,
+    shardCount: 2 + Math.floor(levelIndex / 2) + (levelIndex >= 3 ? 1 : 0),
+    gateCount: levelIndex >= 2 ? Math.min(1 + Math.floor((levelIndex - 2) / 2), 3) : 0,
+    driftCount: levelIndex >= 4 ? Math.min(levelIndex - 3, 3) : 0,
+    blinkCharges: levelIndex >= 2 ? BLINK_CHARGES_PER_LEVEL : 0,
+    levelIndex,
   };
-  game.explored = new Set();
-  revealAround(game, game.player.x, game.player.y, 2);
-  game.time = 0;
-  game.steps = 0;
-  game.shards = 0;
-  game.keys = 0;
-  game.blinkCharges = spec.blink;
-  game.oil = spec.oil;
-  game.maxOil = spec.oil;
-  game.distMap = bfsDistanceMap(maze.cols, maze.rows, maze.cells, maze.exit.x, maze.exit.y);
-  game.message = `Level ${spec.level}: find the cyan beacon.`;
-  game.messageTimer = 2.2;
-  game.move = null;
-  game.bob = 0;
-  game.queuedDir = null;
-  game.wrongTurns = 0;
-  game.bigMap = false;
-  game.pulse = 0;
-  game.finishFlash = 0;
-  // mark start explored
-  markExplored(game, game.player.x, game.player.y);
+  const level = generateLevel(cfg, rand);
+  const explored = Array.from({ length: rows }, () => Array(cols).fill(false));
+  const oilMax = OIL_START + levelIndex * 4;
+  const oil = oilMax;
+  const keysCollected = new Set();
+  const state = {
+    seedStr,
+    cfg,
+    level,
+    explored,
+    oil,
+    oilMax,
+    keysCollected,
+    blinkCharges: cfg.blinkCharges,
+    levelSteps: 0,
+    levelShards: 0,
+    levelTimeMs: 0,
+    status: 'playing', // 'playing' | 'won' | 'dead'
+    lastDir: { x: 0, y: 1 },
+  };
+  revealAround(state, level.start.x, level.start.y);
+  return state;
 }
 
-export function restartLevel(game) {
-  // "restart level, timer keeps total run time" - add current level elapsed to total
-  game.totalTime += game.time;
-  loadLevel(game);
-  game.screen = SCREEN.PLAY;
-  game.message = 'Lantern relit. Try again.';
-  game.messageTimer = 1.8;
-}
-
-export function revealAround(game, cx, cy, radius) {
-  const r2 = radius * radius;
-  const { cols, rows } = game.maze;
-  const minX = Math.max(0, Math.floor(cx - radius));
-  const maxX = Math.min(cols - 1, Math.ceil(cx + radius));
-  const minY = Math.max(0, Math.floor(cy - radius));
-  const maxY = Math.min(rows - 1, Math.ceil(cy + radius));
-  for (let y = minY; y <= maxY; y += 1) {
-    for (let x = minX; x <= maxX; x += 1) {
-      const dx = x - cx;
-      const dy = y - cy;
-      if (dx * dx + dy * dy <= r2 + 0.6) {
-        game.explored.add(keyFor(x, y));
+export function revealAround(state, x, y) {
+  const { grid, cols, rows } = state.level;
+  const r = getLanternRadius(state);
+  const r2 = r * r;
+  for (let yy = Math.max(0, y - Math.ceil(r)); yy <= Math.min(rows - 1, y + Math.ceil(r)); yy++) {
+    for (let xx = Math.max(0, x - Math.ceil(r)); xx <= Math.min(cols - 1, x + Math.ceil(r)); xx++) {
+      const dx = xx - x;
+      const dy = yy - y;
+      if (dx * dx + dy * dy <= r2 + 0.2) {
+        state.explored[yy][xx] = true;
       }
     }
   }
 }
 
-export function markExplored(game, x, y) {
-  game.explored.add(keyFor(x, y));
-  revealAround(game, x, y, 1.6);
+export function getLanternRadius(state) {
+  const t = Math.max(0, Math.min(1, state.oil / state.oilMax));
+  return LANTERN_RADIUS_BASE + (LANTERN_RADIUS_MAX - LANTERN_RADIUS_BASE) * t;
 }
 
-export function isExplored(game, x, y) {
-  return game.explored.has(keyFor(x, y));
-}
+export function tryStepPlayer(state, px, py, dx, dy) {
+  if (state.status !== 'playing') return { moved: false, reason: 'blocked' };
+  const { grid, cols, rows } = state.level;
+  if (!canMove(grid, cols, rows, px, py, dx, dy)) return { moved: false, reason: 'wall' };
+  const nx = px + dx;
+  const ny = py + dy;
+  const cell = grid[ny][nx];
 
-function distToExit(game, x, y) {
-  return game.distMap[y * game.maze.cols + x];
-}
-
-function applyCellEffects(game, cell) {
-  let picked = false;
-  if (cell.shard) {
-    cell.shard = false;
-    game.shards += 1;
-    game.totalShards += 1;
-    game.oil = Math.min(game.maxOil, game.oil + LANTERN.shardRefill);
-    game.message = 'Glow shard! Oil refilled.';
-    game.messageTimer = 1.2;
-    picked = 'shard';
+  // gate
+  if (cell.gate && !cell.gate.open) {
+    if (state.keysCollected.has(cell.gate.id)) {
+      cell.gate.open = true;
+      return { moved: false, reason: 'unlock', gatePos: { x: nx, y: ny } };
+    }
+    return { moved: false, reason: 'locked' };
   }
-  if (cell.key) {
-    cell.key = false;
-    game.keys += 1;
-    game.message = 'Key found. A gate will yield.';
-    game.messageTimer = 1.4;
-    picked = 'key';
+
+  // drift: if current tile has drift, force move in drift direction? handle after move
+  const prevCell = grid[py][px];
+  if (prevCell.drift) {
+    const forced = prevCell.drift;
+    // allow moving only in forced direction? "one-way drift doors"
+    if (forced.dx !== dx || forced.dy !== dy) {
+      // push happens after step? Simplify: cannot leave in other directions
+      return { moved: false, reason: 'drift' };
+    }
   }
-  if (cell.blink) {
-    cell.blink = false;
-    game.blinkCharges += 1;
-    game.message = 'Blink rune charged.';
-    game.messageTimer = 1.2;
-    picked = 'blink';
+
+  // move
+  const enteredCell = grid[ny][nx];
+  let wrongTurn = false;
+  if (prevCell.drift) wrongTurn = false;
+  else {
+    // penalize if moved into a dead-end-like cell that is not exit? small penalty
+    const openCount = enteredCell.walls.filter(w => !w).length;
+    if (openCount <= 1 && !(nx === state.level.exit.x && ny === state.level.exit.y)) {
+      wrongTurn = true;
+    }
   }
-  return picked;
+
+  state.oil = Math.max(0, state.oil - OIL_DRAIN_PER_STEP - (wrongTurn ? OIL_DRAIN_WRONG_TURN : 0));
+  state.levelSteps += 1;
+
+  // pickup key
+  if (enteredCell.key) {
+    state.keysCollected.add(enteredCell.key);
+    enteredCell.key = null;
+  }
+  // pickup shard
+  if (enteredCell.shard) {
+    enteredCell.shard = false;
+    state.levelShards += 1;
+    state.oil = Math.min(state.oilMax, state.oil + OIL_SHARD_REFILL);
+  }
+
+  revealAround(state, nx, ny);
+  state.lastDir = { x: dx, y: dy };
+
+  if (state.oil <= 0) {
+    state.status = 'dead';
+  }
+
+  // check exit
+  if (nx === state.level.exit.x && ny === state.level.exit.y) {
+    state.status = 'won';
+  }
+
+  const result = { moved: true, nx, ny, wrongTurn };
+  return result;
 }
 
-function finishLevel(game) {
-  const spec = currentSpec(game);
-  const timeScore = game.time;
-  const stepScore = game.steps;
-  const grade = gradeFor(spec, timeScore, stepScore, game.wrongTurns);
-  const result = {
-    level: spec.level,
-    time: timeScore,
-    steps: stepScore,
-    shards: game.shards,
-    parTime: spec.parTime,
-    parSteps: spec.parSteps,
-    grade,
-  };
-  game.results.push(result);
-  game.totalTime += game.time;
-  game.totalSteps += game.steps;
-  game.screen = SCREEN.LEVEL_CLEAR;
-  game.finishFlash = 1;
-  game.message = `Level ${spec.level} clear! Grade ${grade}`;
-  game.messageTimer = 2.5;
+export function tryBlink(state, px, py, dx, dy) {
+  if (state.status !== 'playing') return false;
+  if (state.blinkCharges <= 0) return false;
+  if (dx === 0 && dy === 0) return false;
+  const { grid, cols, rows } = state.level;
+  let cx = px;
+  let cy = py;
+  for (let i = 0; i < BLINK_RANGE; i++) {
+    const nx = cx + dx;
+    const ny = cy + dy;
+    if (!canMove(grid, cols, rows, cx, cy, dx, dy)) break;
+    // cannot blink through closed gate
+    if (grid[ny][nx].gate && !grid[ny][nx].gate.open) break;
+    cx = nx;
+    cy = ny;
+    // stop before hitting exit is fine
+  }
+  if (cx === px && cy === py) return false;
+  state.blinkCharges -= 1;
+  revealAround(state, cx, cy);
+  // small oil cost
+  state.oil = Math.max(0, state.oil - 2);
+  if (state.oil <= 0) state.status = 'dead';
+  if (cx === state.level.exit.x && cy === state.level.exit.y) state.status = 'won';
+  return { nx: cx, ny: cy };
 }
 
-function gradeFor(spec, time, steps, wrongTurns) {
-  const tRatio = time / spec.parTime;
-  const sRatio = steps / spec.parSteps;
-  const score = tRatio * 0.55 + sRatio * 0.45 + wrongTurns * 0.01;
-  if (score <= 0.85) return 'S';
-  if (score <= 1.05) return 'A';
-  if (score <= 1.35) return 'B';
+export function gradeForLevel(levelIndex, timeMs, steps) {
+  const par = PARS[levelIndex] || PARS[PARS.length - 1];
+  const t = timeMs / 1000;
+  const s = steps;
+  let score = 0;
+  if (t <= par.time) score += 2;
+  else if (t <= par.time * 1.4) score += 1;
+  if (s <= par.steps) score += 2;
+  else if (s <= par.steps * 1.4) score += 1;
+  if (score >= 4) return 'S';
+  if (score >= 3) return 'A';
+  if (score >= 2) return 'B';
   return 'C';
-}
-
-export function advanceAfterClear(game) {
-  if (game.levelIndex >= LEVELS.length - 1) {
-    game.screen = SCREEN.RESULTS;
-    game.won = true;
-    game.message = 'You escaped the Underglow.';
-    game.messageTimer = 3;
-  } else {
-    game.levelIndex += 1;
-    loadLevel(game);
-    game.screen = SCREEN.PLAY;
-  }
-}
-
-function checkFail(game) {
-  if (game.oil <= 0) {
-    game.oil = 0;
-    game.screen = SCREEN.GAME_OVER;
-    game.gameOverReason = 'Your lantern ran dry.';
-    game.message = 'Lantern out. Press R to relight this level.';
-    game.messageTimer = 999;
-    return true;
-  }
-  return false;
-}
-
-export function tryMove(game, dirName) {
-  if (game.screen !== SCREEN.PLAY) return { moved: false };
-  if (game.move) {
-    // buffer one input
-    game.queuedDir = dirName;
-    return { moved: false, buffered: true };
-  }
-  const dir = dirByName(dirName);
-  if (!dir) return { moved: false };
-  const p = game.player;
-  const res = canMove(game.maze.cells, game.maze.cols, game.maze.rows, p.x, p.y, dirName, game.keys);
-  if (!res.ok) {
-    if (res.locked) {
-      game.message = 'Locked gate. Find a key.';
-      game.messageTimer = 1.0;
-      return { moved: false, locked: true };
-    }
-    // bump into wall feedback
-    return { moved: false, wall: true };
-  }
-
-  const fromDist = distToExit(game, p.x, p.y);
-  const toX = res.nx;
-  const toY = res.ny;
-  const toDist = distToExit(game, toX, toY);
-  const wrong = toDist > fromDist;
-
-  // commit move
-  p.facing = dirName;
-  if (res.useKey) {
-    const ncell = cellAt(game.maze, toX, toY);
-    if (ncell.gate && !ncell.gateOpen) {
-      ncell.gateOpen = true;
-      game.keys -= 1;
-      game.message = 'Gate unlocked.';
-      game.messageTimer = 1.0;
-    }
-  }
-
-  // start tween
-  game.move = { fromX: p.x, fromY: p.y, toX, toY, t: 0, dur: 0.11, wrong, dir: dirName };
-  p.x = toX;
-  p.y = toY;
-  game.steps += 1;
-
-  // oil drain
-  let drain = LANTERN.oilPerStep;
-  if (wrong) {
-    drain += LANTERN.oilPerWrongStep;
-    game.wrongTurns += 1;
-    game.pulse = 1;
-    game.pulseColor = 'danger';
-    game.message = 'Wrong turn. Your lantern sputters.';
-    game.messageTimer = 0.7;
-  }
-  game.oil -= drain;
-
-  markExplored(game, toX, toY);
-  return { moved: true, wrong };
-}
-
-export function tryBlink(game) {
-  if (game.screen !== SCREEN.PLAY) return { ok: false };
-  if (game.move) return { ok: false };
-  if (game.blinkCharges <= 0) {
-    game.message = 'No blink charges.';
-    game.messageTimer = 0.8;
-    game.pulse = 0.35;
-    game.pulseColor = 'danger';
-    return { ok: false };
-  }
-  const p = game.player;
-  const dir = dirByName(p.facing) || dirByName('E');
-  // blink up to range tiles in facing direction, landing on first open tile at max distance that is passable
-  let landed = null;
-  for (let d = 2; d >= 1; d -= 1) {
-    const nx = p.x + dir.dx * d;
-    const ny = p.y + dir.dy * d;
-    if (nx < 0 || ny < 0 || nx >= game.maze.cols || ny >= game.maze.rows) continue;
-    // check intermediate tile for wall blocking at each step
-    let ok = true;
-    let cx = p.x;
-    let cy = p.y;
-    for (let step = 0; step < d; step += 1) {
-      const cell = cellAt(game.maze, cx, cy);
-      if (cell.walls[dir.name]) { ok = false; break; }
-      cx += dir.dx;
-      cy += dir.dy;
-      if (cx < 0 || cy < 0 || cx >= game.maze.cols || cy >= game.maze.rows) { ok = false; break; }
-      const nc = cellAt(game.maze, cx, cy);
-      if (nc.gate && !nc.gateOpen) { ok = false; break; }
-    }
-    if (ok) { landed = { x: nx, y: ny }; break; }
-  }
-  if (!landed) {
-    game.message = 'Blink blocked.';
-    game.messageTimer = 0.8;
-    game.pulse = 0.35;
-    game.pulseColor = 'danger';
-    return { ok: false };
-  }
-  game.blinkCharges -= 1;
-  const fromX = p.x, fromY = p.y;
-  p.x = landed.x;
-  p.y = landed.y;
-  game.move = { fromX, fromY, toX: landed.x, toY: landed.y, t: 0, dur: 0.12, blink: true, wrong: false, dir: p.facing };
-  game.steps += 1;
-  game.oil -= 2; // blink cost
-  markExplored(game, p.x, p.y);
-  game.message = 'Blink!';
-  game.messageTimer = 0.5;
-  return { ok: true };
-}
-
-export function update(game, dt) {
-  if (game.screen !== SCREEN.PLAY) {
-    if (game.messageTimer > 0) game.messageTimer -= dt;
-    if (game.pulse > 0) game.pulse = Math.max(0, game.pulse - dt * 2.2);
-    if (game.finishFlash > 0) game.finishFlash = Math.max(0, game.finishFlash - dt * 1.5);
-    game.bob += dt;
-    return { events: [] };
-  }
-  const events = [];
-  game.time += dt;
-  game.bob += dt;
-  if (game.messageTimer > 0) game.messageTimer -= dt;
-  if (game.pulse > 0) game.pulse = Math.max(0, game.pulse - dt * 2.8);
-  if (game.finishFlash > 0) game.finishFlash = Math.max(0, game.finishFlash - dt * 1.8);
-
-  // idle oil drain
-  game.oil -= LANTERN.oilPerSecondIdle * dt;
-
-  // tween movement
-  if (game.move) {
-    game.move.t += dt;
-    const m = game.move;
-    const p = Math.min(1, m.t / m.dur);
-    // ease out
-    const e = 1 - (1 - p) * (1 - p);
-    game.player.rx = m.fromX + (m.toX - m.fromX) * e;
-    game.player.ry = m.fromY + (m.toY - m.fromY) * e;
-    if (p >= 1) {
-      game.player.rx = m.toX;
-      game.player.ry = m.toY;
-      const landed = cellAt(game.maze, m.toX, m.toY);
-      const picked = applyCellEffects(game, landed);
-      if (picked) events.push({ type: picked });
-
-      // drift door effect: pushes player one tile in drift direction after landing
-      if (landed.drift) {
-        const d = dirByName(landed.drift);
-        const nx = m.toX + d.dx;
-        const ny = m.toY + d.dy;
-        if (nx >= 0 && ny >= 0 && nx < game.maze.cols && ny < game.maze.rows) {
-          const ncell = cellAt(game.maze, nx, ny);
-          const fromCell = landed;
-          // Prevent infinite drift loops by not drifting if we just drifted into this same tile.
-          if (!fromCell.walls[d.name] && !(ncell.gate && !ncell.gateOpen) && !m.drift) {
-            // auto-slide
-            game.move = { fromX: m.toX, fromY: m.toY, toX: nx, toY: ny, t: 0, dur: 0.09, drift: true, wrong: false, dir: d.name };
-            game.player.x = nx;
-            game.player.y = ny;
-            game.player.facing = d.name;
-            game.steps += 1;
-            game.oil -= 0.8;
-            markExplored(game, nx, ny);
-            game.message = 'Drift floor!';
-            game.messageTimer = 0.6;
-            events.push({ type: 'drift' });
-          } else {
-            game.move = null;
-          }
-        } else {
-          game.move = null;
-        }
-      } else {
-        game.move = null;
-      }
-
-      // check exit (also after drift landing)
-      if (game.player.x === game.maze.exit.x && game.player.y === game.maze.exit.y) {
-        game.move = null;
-        events.push({ type: 'win' });
-        finishLevel(game);
-        return { events };
-      }
-
-      // apply buffered input
-      if (!game.move && game.queuedDir) {
-        const q = game.queuedDir;
-        game.queuedDir = null;
-        const r = tryMove(game, q);
-        if (r.moved) events.push({ type: 'step' });
-      }
-    }
-  } else {
-    // keep render pos snapped
-    game.player.rx = game.player.x;
-    game.player.ry = game.player.y;
-    // consume queued dir if any
-    if (game.queuedDir) {
-      const q = game.queuedDir;
-      game.queuedDir = null;
-      const r = tryMove(game, q);
-      if (r.moved) events.push({ type: 'step' });
-    }
-  }
-
-  // reveal around current render position
-  revealAround(game, game.player.rx, game.player.ry, 2.2);
-
-  if (checkFail(game)) {
-    game.pulse = 1;
-    game.pulseColor = 'danger';
-    events.push({ type: 'gameover' });
-  }
-
-  // also check exit when standing still (shouldn't happen but safe)
-  if (game.screen === SCREEN.PLAY && !game.move && game.player.x === game.maze.exit.x && game.player.y === game.maze.exit.y) {
-    events.push({ type: 'win' });
-    finishLevel(game);
-  }
-
-  return { events };
-}
-
-// Helper for autopilot: is there an open gate or can use key
-export function canTraverse(game, x, y, dirName) {
-  const res = canMove(game.maze.cells, game.maze.cols, game.maze.rows, x, y, dirName, 99);
-  return res.ok;
 }
